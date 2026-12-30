@@ -33,6 +33,8 @@ footer{max-width:760px;margin:0 auto;padding:0 16px 90px;font-size:.78rem;color:
 </style>
 </head>
 <body>
+<div id="b2mPre" style="position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at 50% 45%,#0b5d4a,#062c23 60%,#03150f);color:#fff;font:900 2.4rem system-ui,sans-serif">Back<span style="color:#c8ff5e;margin:0 6px">2</span>Move</div>
+<script>setTimeout(function(){var p=document.getElementById("b2mPre");p&&p.remove()},20000)</script>
 <header><h1><span class="b2mW"><b>Back</b><b>2</b><b>Move</b></span></h1><span class="tag" id="mode"></span><span id="hdr"></span></header>
 <main id="app"></main>
 <footer id="foot"></footer>
@@ -5448,6 +5450,7 @@ render=function(){old.apply(this,arguments);if(!q('app'))return;
  const seg=q('cc')&&q('app').querySelector('.card .row');if(seg)seg.classList.add('b2mSeg');
  if((q('cc')||S.view==='home')&&!q('b2mHero'))q('app').insertAdjacentHTML('afterbegin','<div id="b2mHero"><h2>Back to moving, one rep at a time</h2><p>Your physiotherapist plans it. You do it at home.</p></div>')};
 render();
+document.getElementById('b2mPre')?.remove();
 try{if(sessionStorage.getItem('b2mO'))return;sessionStorage.setItem('b2mO','1')}catch(e){}
 const o=document.createElement('div');o.id='b2mO';
 o.innerHTML='<div class="logo" role="img" aria-label="Back 2 Move">'+['Back','2','Move'].map((w,i)=>'<span class="w w'+i+'" aria-hidden="true"><b class="line">'+w+'</b><b class="fill">'+w+'</b><b class="box">'+w+'</b></span>').join('')+'</div><svg class="sw" viewBox="0 0 300 40" aria-hidden="true"><defs><linearGradient id="b2mG1" gradientUnits="userSpaceOnUse" x1="0" x2="300"><stop stop-color="#fff"/><stop offset=".5" stop-color="#c8ff5e"/><stop offset="1" stop-color="#5ef2c2"/></linearGradient></defs><path pathLength="1" d="M8 22C70 40 130 2 190 18S255 28 286 16"/><path class="tip" d="M274 6L290 15L278 29"/></svg><p>'+'Get back to the moves you love'.split(' ').map((w,i)=>'<span style="animation-delay:'+(2.7+i*.13)+'s">'+w+'</span>').join(' ')+'</p><small>Tap to skip</small>';
