@@ -3802,7 +3802,7 @@ else
    On-device only. Never scores a frame with low landmark visibility: unsure = grey. */
 (function (root) {
   const LM = { L: { sh: 11, el: 13, wr: 15, hip: 23, kn: 25, an: 27, heel: 29, toe: 31 }, R: { sh: 12, el: 14, wr: 16, hip: 24, kn: 26, an: 28, heel: 30, toe: 32 } };
-  const VIS_MIN = 0.6;      // landmark visibility needed to use a frame
+  const VIS_MIN = 0.5;      // landmark visibility needed to use a frame
   const EDGE = 0.01;        // landmarks must be inside the frame by this margin
 
   let ASPECT = 1, STICK = null; // ASPECT = video width/height. Landmarks are 0..1 on each axis, so x must be scaled back or angles are distorted on wide pictures
@@ -3940,15 +3940,14 @@ else
       this.jumps = 0; this.prevLen = lens; this.prevSide = r.side; this.lostAt = null;
       this.s = this.s == null ? r.value : this.s + .5 * (r.value - this.s); const v = this.s; out.ok = true; out.value = v; out.side = r.side;
       const name = this.name, raise = /front raise|side raise|lateral raise|shoulder (flexion|abduction) raise/.test(name) || /shoulder_(flexion|side)_raise/.test(this.id);
-      if (!this.rest) { // calibrate on the person's own still start position
-        this.buf.push({ v, t, g }); while (this.buf.length && t - this.buf[0].t > 2000) this.buf.shift();
-        const vs = this.buf.map(b => b.v), still = this.buf.length >= 6 && t - this.buf[0].t >= 1200 && Math.max(...vs) - Math.min(...vs) < (C.signal === 'foot' ? 6 : 10);
-        const m = vs.reduce((x, y) => x + y, 0) / vs.length, mid = (C.down + C.up) / 2, okStart = !C.start || (C.start === 'up' ? m > mid : m < mid);
-        out.state = 'calibrating'; out.why = still && !okStart ? 'wrong_start' : 'hold';
-        if (still && okStart) { this.start = C.start || (m > mid ? 'up' : 'down'); const goal = this.start === 'up' ? C.down : C.up, min = C.signal === 'foot' ? 6 : C.signal === 'hand_spread' ? 4 : 20;
-          this.dir = this.start === 'up' ? -1 : 1; this.goal = goal; this.need = Math.max(min, (STRICT[this.id] ? 1 : .85) * (goal - m) * this.dir); this.rest = { v: m, g: this.buf[this.buf.length >> 1].g }; out.event = { type: 'calibrated' }; out.state = 'idle'; }
-        return out;
+      const mid = (C.down + C.up) / 2, goalOf = s => s === 'up' ? C.down : C.up, setRest = m => { const min = C.signal === 'foot' ? 6 : C.signal === 'hand_spread' ? 4 : 20; this.goal = goalOf(this.start); this.dir = this.start === 'up' ? -1 : 1; this.need = Math.max(min, (STRICT[this.id] ? .9 : .85) * (this.goal - m) * this.dir); this.rest = { v: m, g }; };
+      if (!this.rest) { // start position is read at once; no pause is asked for
+        this.buf.push(v); if (this.buf.length < 4) { out.state = 'idle'; return out; }
+        const m = this.buf.slice().sort((x, y) => x - y)[this.buf.length >> 1];
+        if (C.start && this.id !== 'sit_to_stand' && (C.start === 'up' ? m <= mid : m >= mid)) { this.buf.shift(); out.state = 'calibrating'; out.why = 'wrong_start'; return out; }
+        this.start = (this.id !== 'sit_to_stand' && C.start) || (m > mid ? 'up' : 'down'); setRest(m); out.event = { type: 'calibrated' }; out.state = 'idle'; return out;
       }
+      if (this.st === 'rest' && (this.rest.v - v) * this.dir > 3) setRest(v); // person settled further into the start position
       const R = this.rest.g, move = (v - this.rest.v) * this.dir, frac = move / this.need, torso = d(R.sh, R.hip) || d(R.sh, R.el) * 1.6 || .25, shin = d(R.kn, R.an) || torso * .8;
       let conf = 1, wrong = null; const has = (...k) => k.every(x => g[x] && R[x] && g[x].v >= .4);
       if (raise && has('sh', 'el', 'wr')) { const arm = d(R.sh, R.el) + d(R.el, R.wr), out_ = Math.abs(g.wr.x - g.sh.x) / (arm || 1), up = g.wr.y < g.sh.y + .5 * torso;
@@ -3958,10 +3957,10 @@ else
       else if (/knee to chest/.test(name)) conf = has('sh', 'kn') ? (d(R.sh, R.kn) - d(g.sh, g.kn)) / torso / .15 : 0;
       else if (/bridge/.test(name) && !/march/.test(name)) conf = has('hip') ? this.dir * (R.hip.y - g.hip.y) / torso / .1 : 0;
       else if (C.signal === 'foot') conf = has('heel', 'toe') ? this.dir * ((g.toe.y - g.heel.y) - (R.toe.y - R.heel.y)) / shin / .05 : 0;
-      else if (this.id === 'sit_to_stand') { const th = q => (q.kn.y - q.hip.y) / (d(q.hip, q.kn) || 1); conf = has('hip', 'kn') ? (th(g) - th(R)) / .5 : 0; if (has('hip') && g.hip.y - R.hip.y > .25 * shin) wrong = 'Sit on the chair. Do not go lower than the seat.'; }
+      else if (this.id === 'sit_to_stand') { const th = q => (q.kn.y - q.hip.y) / (d(q.hip, q.kn) || 1); conf = has('hip', 'kn') ? (th(g) - th(R)) / .5 : 0; conf = Math.abs(conf); }
       else if (/squat/.test(name)) { conf = has('hip') ? (g.hip.y - R.hip.y) / torso / .07 : 0; if (has('an') && Math.abs(g.an.x - R.an.x) > .6 * torso) wrong = 'Keep your feet still.'; }
       if (wrong) { if (++this.wrongN >= 3) { if (!this.bad) out.event = { type: 'wrong', text: wrong }; this.bad = wrong; } } else this.wrongN = 0;
-      const back = frac < .3 && (this.id !== 'sit_to_stand' || !has('hip') || R.hip.y - g.hip.y > -.2 * shin && R.hip.y - g.hip.y < .2 * shin);
+      const back = frac < .3;
       if (this.st === 'rest') { if (frac > .35) { this.st = 'moving'; this.t0 = t; this.peak = frac; } else if (back) { this.bad = null; } }
       if (this.st !== 'rest') { this.peak = Math.max(this.peak, frac); this.conf = Math.max(this.conf, conf);
         this.ext = this.ext == null ? v : (this.dir > 0 ? Math.max(this.ext, v) : Math.min(this.ext, v));
@@ -3972,7 +3971,7 @@ else
           else if (full) out.event = { type: 'rejected', text: dur < 900 ? 'Not counted. Move slowly.' : 'Not counted. That was not the exercise movement.', colour: 'bad' };
           else if (this.peak >= .6) out.event = { type: 'short', colour: 'improve' };
           this.ext = null; this.clear(); } }
-      out.state = this.bad || wrong ? 'bad' : this.st === 'top' ? ((v - this.goal) * this.dir >= -3 ? 'good' : 'improve') : this.st === 'moving' ? 'improve' : 'idle';
+      out.state = this.bad || wrong || (this.st === 'top' && this.conf < .6) ? 'bad' : this.st === 'top' ? ((v - this.goal) * this.dir >= -3 ? 'good' : 'improve') : this.st === 'moving' ? 'improve' : 'idle';
       return out;
     }
     lost(t, out) { this.lostAt = this.lostAt || t; if (t - this.lostAt > 700) { this.clear(); this.ext = null; this.s = null; this.buf = []; } return out; }
@@ -4280,7 +4279,7 @@ else
       const lf = await ok(FULL_LOCAL), ll = await ok(MODEL), full = lf ? FULL_LOCAL : FULL_MODEL, lite = ll ? MODEL : CLOUD_MODEL;
       // Most accurate first (full model on GPU), then lighter / CPU fallbacks so it still works on weak phones
       for (const [m, d, nm] of [[full, 'GPU', 'full'], [lite, 'GPU', 'lite'], [lite, 'CPU', 'lite']]) {
-        try { const lm = await timeout(vis.PoseLandmarker.createFromOptions(fs, { baseOptions: { modelAssetPath: m, delegate: d }, runningMode: 'VIDEO', numPoses: 3, minPoseDetectionConfidence: .5, minPosePresenceConfidence: .5, minTrackingConfidence: .5 }), 30000, 'model timed out'); return { vis, fs, lm, conn: vis.PoseLandmarker.POSE_CONNECTIONS, model: nm, delegate: d } } catch (e) { err = e }
+        try { const lm = await timeout(vis.PoseLandmarker.createFromOptions(fs, { baseOptions: { modelAssetPath: m, delegate: d }, runningMode: 'VIDEO', numPoses: 2, minPoseDetectionConfidence: .5, minPosePresenceConfidence: .5, minTrackingConfidence: .5 }), 30000, 'model timed out'); return { vis, fs, lm, conn: vis.PoseLandmarker.POSE_CONNECTIONS, model: nm, delegate: d } } catch (e) { err = e }
       }
       throw new Error('Could not start the pose model. (' + (err && err.message || 'unknown') + ')');
     }
@@ -4460,7 +4459,7 @@ else
       stage = 'demo'; avBox.className = 'cbox main avbg demo'; camBox.className = 'cbox hide'; lastKey = '';
       const d = Avatar.defs[P.id]; demoCycle = d.ms.reduce((a, b) => a + b, 0); demoDur = Math.min(Math.max(demoCycle * 2, 7000), 20000);
       demoDur = Math.max(demoDur, story().split(' ').length * 420); demoStart = performance.now(); mountAvatar3d();
-      panel(`<div class="glass"><p class="capt">${HAND ? 'HAND TO CAMERA' : P.view === 'front' ? 'FRONT VIEW: face the camera' : 'SIDE VIEW: turn side-on'}</p><p class="capt" id="dcap">${esc(lastCap)}</p><details class="sub"><summary>Read the steps</summary>${esc(story())}</details><div class="bar"><i id="dprog"></i></div><div class="row2"><button class="pb" data-act="skip" style="flex:1">Skip demo ▶</button><button class="gb" data-act="nocam">Do without camera</button></div><p class="sub" style="margin:8px 0 0">Watch first. The camera opens next.</p></div>`);
+      panel(`<div class="glass"><p class="capt">${HAND ? 'HAND TO CAMERA' : P.view === 'front' ? 'FRONT VIEW: face the camera' : 'SIDE (LATERAL) VIEW: turn side-on'}</p><p class="capt" id="dcap">${esc(lastCap)}</p><details class="sub"><summary>Read the steps</summary>${esc(story())}</details><div class="bar"><i id="dprog"></i></div><div class="row2"><button class="pb" data-act="skip" style="flex:1">Skip demo ▶</button><button class="gb" data-act="nocam">Do without camera</button></div><p class="sub" style="margin:8px 0 0">Watch first. The camera opens next.</p></div>`);
       story().match(/[^.!?]+[.!?]+/g).forEach((t, i) => Voice.q.push(t.trim())); Voice.pump();
     }
     function endDemo() {
@@ -4651,21 +4650,21 @@ else
       }
       if (!L || !frameInfo(L)) return { key: 'none', text: L ? 'Move back so I can see more of your body.' : "I can't see you yet. Come into the camera view." };
       const fi = frameInfo(L);
-      if (ONE && !sideSet && !practice) return { key: 'side', text: 'Which side? Tap or say left, right, or both.' };
-      if (lockP.many && !lockP.hand) { const up = [[15, 11], [16, 12]].some(([w, s]) => L[w] && L[w].visibility > .6 && L[w].y < L[s].y - .05); if (up) lockP.hand = true; else return { key: 'who', text: 'I see more than one person. Raise your hand so I know it is you.' } }
-      if (FEET && !feetIn(L)) return { key: 'feet', text: fi.cropBot && !fi.cropTop && fi.h < .6 ? 'Tilt the phone down a little.' : fi.h > .8 ? 'Go back a little more, until I see your feet.' : 'A bit more. Let me see your head and both feet.' };
+      if (false) return { key: 'side', text: 'Which side? Tap or say left, right, or both.' };
+      if (false) { const up = [[15, 11], [16, 12]].some(([w, s]) => L[w] && L[w].visibility > .6 && L[w].y < L[s].y - .05); if (up) lockP.hand = true; else return { key: 'who', text: 'I see more than one person. Raise your hand so I know it is you.' } }
+      if (FEET && !feetIn(L)) return { key: 'feet', text: fi.cropBot && !fi.cropTop && fi.h < .6 ? 'Tilt the phone down a little.' : fi.h > .8 ? 'Go back a little more, until I see your feet.' : 'Go back. Stand on the floor box, where I see your head and feet.' };
       if (FEET && fi.h < .35) return { key: 'near', text: 'Come a little closer.' };
       if (fi.cx < .2 || fi.cx > .8) return { key: 'centre', text: 'Move towards the middle of the picture.' };
       if (!Engine.read(L, C.signal, C.req, side).ok) return { key: 'back', text: 'Go back a little. Let me see your whole ' + (side ? sideWord() + ' ' : '') + (C.req.includes('wr') ? 'arm.' : 'leg.') };
       if (full && PARTIAL && !(L[11] && L[11].visibility >= .6 && L[11].y > .02)) return { key: 'whole', text: 'Move back until your shoulders and feet are both in the picture.' };
       const o = orient(L), want = P.view === 'front' ? 'front' : 'side';
-      if (!practice && o && o !== 'angled' && o !== want) return { key: 'turn', text: want === 'side' ? 'Please show me your side.' : 'Please face the camera.' };
+      if (!practice && o && o !== 'angled' && o !== want) return { key: 'turn', text: want === 'side' ? 'Side view, please. Turn your side to the camera.' : 'Front view, please. Face the camera.' };
       return null;
     }
 
     /* ----- countdown + run ----- */
     function startCount() {
-      if (stage !== 'setup') return; if (!sideSet && !manual && !practice) { reply('Tap left, right, or both first.'); return } stage = 'count'; let n = 3; const big = q('#big');
+      if (stage !== 'setup') return; if (false) { reply('Tap left, right, or both first.'); return } stage = 'count'; let n = 3; const big = q('#big');
       const show = v => { big.textContent = v; big.classList.remove('pulse'); void big.offsetWidth; big.classList.add('pulse') };
       panel(`<div class="glass sub" style="text-align:center">Get ready…</div>`); show(n); Beep.tick(); Voice.say('Get ready. 3', false, true);
       cd = setInterval(() => { n--; if (n <= 0) { clearInterval(cd); show('Go!'); Beep.go(); setTimeout(() => big.textContent = '', 800); startRun() } else { show(n); Beep.tick(); Voice.say(String(n), false, true) } }, 1000);
@@ -4673,7 +4672,7 @@ else
     function startRun() {
       rc = new Engine.Judge({ id: P.id, name: P.name, c: C, side }); Engine.resetSide(); recFrames.length = 0; const now = performance.now(); t0 = now; stage = 'run'; lastCur = null; liveKind = null; cueAt = {}; lastCueAt = 0;
       run = { since: {}, faults: new Set(), seenFaults: {}, scores: [], reps: 0, good: 0, improve: 0, bad: 0, cantMs: 0, lastT: now, startT: now, repT: now, repBad: false, last: null, min: null, max: null, streak: 0, flat: 0, cantSince: 0, impSince: 0 };
-      q('#hud').style.display = 'block'; lastPanel = ''; cue('go', (ONE && side ? 'Use your ' + sideWord() + ' side. ' : '') + 'Hold your start position still.', { force: true, tone: 'info' });
+      q('#hud').style.display = 'block'; lastPanel = ''; cue('go', (ONE && side ? 'Use your ' + sideWord() + ' side. ' : '') + 'Go. Nice and slow.', { force: true, tone: 'info' });
     }
     function runPanel(cur) {
       const hint = manual ? 'Do the exercise and tap the button for each rep you complete.' : (cur === 'idle' ? 'Move at your own pace. Press Pain at any time to stop.' : HINT[cur]);
@@ -4693,8 +4692,8 @@ else
       run.lastR = r;
       if (!r.ok) { run.cantMs += dt; if (!run.cantSince) run.cantSince = t } else run.cantSince = 0;
       let ev = J.event; const v = J.ok ? J.value : null;
-      if (J.why === 'wrong_start') cue('start_pos', 'Get into the start position, then hold still.', { same: 7000, tone: 'info' });
-      if (ev && ev.type === 'calibrated') { cue('cal', 'Good. Now move.', { force: true, tone: 'good' }); Beep.go(); run.repT = t; ev = null }
+      if (J.why === 'wrong_start') cue('start_pos', 'Go to the start position.', { same: 7000, tone: 'info' });
+      if (ev && ev.type === 'calibrated') { run.repT = t; ev = null }
       else if (ev && ev.type !== 'rep') { run.why = ev.text || WORDS[0]; run.flash = { c: ev.colour || 'bad', until: t + 1200 }; cue('no_' + ev.type, run.why, { same: 4000, gap: 1500, tone: ev.colour || 'bad' }); if (ev.type !== 'short') Beep.bad(); run.repFault = false; ev = null }
       if (C.hold_ms && rc.st === 'top') run.held = (run.held || 0) + dt;
       if (ev && C.hold_ms) { if (!practice && (run.held || 0) < C.hold_ms) { ev = null; rc.reps--; run.min = run.max = null; cue('hold', 'Not counted. Hold the position a little longer.', { same: 5000, tone: 'info' }) } run.held = 0 }
@@ -4752,14 +4751,15 @@ else
       const miss = (run.checks || []).filter(c => !c[1]).map(c => c[0].toLowerCase());
       if (miss.length) return 'I counted ' + run.reps + '. To improve, work on ' + miss.join(' and ') + '.';
       if (run.reps) return 'Yes, that is good. ' + run.reps + ' counted so far.';
-      const v = rc.s; if (!rc.rest) return 'Hold your start position still so I can measure you.'; if (v == null || HAND) return 'I can see you. Do one slow, full movement.';
+      const v = rc.s; if (!rc.rest) return 'Go to the start position.'; if (v == null || HAND) return 'I can see you. Do one slow, full movement.';
       return 'I can see you, but no full rep yet. ' + WORDS[0] + ' Then come all the way back.';
     }
     function heard(t) {
       t = t.toLowerCase().trim(); const danger = /\b(pain|hurts?|hurting|dizzy|faint|breathless|breathe|numb)\b|വേദന/.test(t) && !/\b(no|without) (pain|hurt)|does ?n[o']t hurt|not hurting/.test(t);
       const talking = !!Voice.busy, recent = talking || performance.now() - (Voice.endAt || 0) < 3000, said = recent ? (Voice.hist || []).join(' ').toLowerCase().split(/[^a-z']+/) : [], words = t.split(/[^a-z']+/).filter(Boolean);
       if (recent && words.length && words.filter(w => said.includes(w)).length / words.length > .6) return;
-      if (danger) return finish(true, false);
+      if (danger && t.split(/\s+/).length <= 8) return finish(true, false);
+      if (stage === 'run') { if (t.split(/\s+/).length <= 3 && /\b(stop|stop it|finish)\b/.test(t)) return finish(false, true); return; }
       if (talking && !/\b(stop|skip)\b/.test(t)) return; // do not answer our own voice
       if (/\b(stop|finish|end set)\b/.test(t)) return finish(false, true);
       if (stage === 'setup' && ONE && /\b(left|right|both)\b/.test(t)) { side = /left/.test(t) ? 'L' : /right/.test(t) ? 'R' : null; sideSet = true; return reply('Okay. ' + (side ? sideWord() : 'Both') + ' side.') }
@@ -4786,6 +4786,8 @@ else
     }
 
     const run0 = {};
+    function floorMark(ready) { const x = cv.getContext('2d'), W = cv.width, H = cv.height, c = ready ? '#22c55e' : '#facc15';
+      x.save(); x.strokeStyle = c; x.lineWidth = Math.max(3, H / 140); x.setLineDash(ready ? [] : [12, 8]); x.beginPath(); x.moveTo(W * .36, H * .84); x.lineTo(W * .64, H * .84); x.lineTo(W * .72, H * .96); x.lineTo(W * .28, H * .96); x.closePath(); x.stroke(); x.restore(); }
     function setupTick(L) {
       const needCam = !practice && camState !== 'ready';
       if (needCam) { panel(`<div class="glass sub">${camState === 'error' ? 'Waiting for the camera. See the message above.' : 'Starting camera… tap Allow if your browser asks.'}</div>`); return }
@@ -4795,10 +4797,10 @@ else
         return;
       }
       const adv = advice(L) || (!practice && dim && (brightness() ?? 99) < 35 ? { key: 'dark', text: 'It is too dark. Please turn on a light.' } : null), ready = !adv;
-      skeleton(L, ready ? 'good' : 'cant_see'); if (!adv || adv.key !== advKey) { advKey = adv && adv.key; advT = performance.now() }
-      panel(`<div class="glass"><p style="margin:0 0 4px;font-size:1.1rem"><b>${HAND ? 'HAND TO CAMERA' : P.view === 'front' ? 'FRONT VIEW: face the camera' : 'SIDE VIEW: turn side-on'}</b></p>${ONE ? `<div class="row2">${[['L', 'LEFT'], ['R', 'RIGHT'], ['', 'Both']].map(([k, n]) => `<button class="${sideSet && (side || '') === k ? 'pb' : 'gb'}" data-act="side${k}">${n}</button>`).join('')}</div>` : ''}${PARTIAL ? `<div class="row2"><button class="${full ? 'gb' : 'pb'}" data-act="part">${HAND ? 'Hand only' : 'Knees to feet'} (suggested)</button><button class="${full ? 'pb' : 'gb'}" data-act="full">Full body</button></div>` : ''}<p style="margin:0;font-weight:600">${ready ? 'I can see you. Starting…' : esc(adv.text)}</p>${practice ? `<label class="sub"><input type="checkbox" id="hide" ${hidden ? 'checked' : ''}> Pretend I'm out of view</label>` : ''}<div class="row2"><button class="gb" data-act="nocam">Do without camera</button></div></div>`);
+      skeleton(L, ready ? 'good' : 'cant_see'); if (!HAND && !part()) floorMark(ready); if (!adv || adv.key !== advKey) { advKey = adv && adv.key; advT = performance.now() }
+      panel(`<div class="glass"><p style="margin:0 0 4px;font-size:1.1rem"><b>${HAND ? 'HAND TO CAMERA' : P.view === 'front' ? 'FRONT VIEW: face the camera' : 'SIDE (LATERAL) VIEW: turn side-on'}</b></p>${ONE ? `<div class="row2">${[['L', 'LEFT'], ['R', 'RIGHT'], ['', 'Both']].map(([k, n]) => `<button class="${sideSet && (side || '') === k ? 'pb' : 'gb'}" data-act="side${k}">${n}</button>`).join('')}</div>` : ''}${PARTIAL ? `<div class="row2"><button class="${full ? 'gb' : 'pb'}" data-act="part">${HAND ? 'Hand only' : 'Knees to feet'} (suggested)</button><button class="${full ? 'pb' : 'gb'}" data-act="full">Full body</button></div>` : ''}<p style="margin:0;font-weight:600">${ready ? 'I can see you. Starting…' : esc(adv.text)}</p>${practice ? `<label class="sub"><input type="checkbox" id="hide" ${hidden ? 'checked' : ''}> Pretend I'm out of view</label>` : ''}<div class="row2"><button class="gb" data-act="nocam">Do without camera</button></div></div>`);
       okFrames = ready ? okFrames + 1 : Math.max(0, okFrames - 2);
-      if (adv && performance.now() - advT > 2500) { const again = (run0[adv.key] || 0) >= 3; if (cue(adv.key, (again && adv.key === 'turn' ? (P.view === 'front' ? 'Look straight at the phone, chest towards it.' : 'Turn like the picture. One shoulder towards the phone.') : adv.text), { same: 6000, gap: 5000, tone: 'info' })) run0[adv.key] = (run0[adv.key] || 0) + 1 } else if (ready && okFrames === 3 && !Voice.busy) cue('ready', 'Good, I can see you.', { same: 60000, tone: 'good' });
+      if (adv && performance.now() - advT > 2500) { const again = (run0[adv.key] || 0) >= 3; if (cue(adv.key, (again && adv.key === 'turn' ? (P.view === 'front' ? 'Look straight at the phone, chest towards it.' : 'Turn like the picture. One shoulder towards the phone.') : adv.text), { same: 6000, gap: 5000, tone: 'info' })) run0[adv.key] = (run0[adv.key] || 0) + 1 } else if (ready && okFrames === 3 && !Voice.busy) cue('ready', 'Perfect. Stay there.', { same: 60000, tone: 'good' });
       if (okFrames >= 20 && !Voice.busy && performance.now() - setupAt > (PARTIAL ? 6000 : 2000)) startCount();
     }
 
@@ -5322,10 +5324,12 @@ addEventListener("online",render);addEventListener("offline",render);
 if("serviceWorker" in navigator&&location.protocol.startsWith("http"))navigator.serviceWorker.register("sw.js").catch(()=>{});
 render();
 
+// v60 names
+CATALOGUE.forEach(e=>{const N={shoulder_side_raise:'Shoulder lateral raise (abduction)',shoulder_flexion_raise:'Shoulder front raise (flexion)'};if(N[e.id])e.name=N[e.id];else if(/side raise/i.test(e.name)&&!/leg/i.test(e.name))e.name=e.name.replace(/side raise/i,'lateral raise')});
 // v58 counting set-up: start direction and joints for the reported exercises, and no "whichever side moved most" guessing.
 CATALOGUE.forEach(e=>{ if(e.id==='sit_to_stand') e.counting={signal:['hip','kn','an'],req:['sh','hip','kn','an'],start:'down',down:110,up:158};
   if(!e.counting) return; const c=e.counting=Object.assign({},e.counting); if(Array.isArray(c.signal)&&c.signal.length===4) c.signal=c.signal.slice(0,3);
-  if(/^(mini_squat|bicep_curl|lb_53|lb_54|lb_27|lb_28|lb_30)$/.test(e.id)) c.start='up';
+  if(e.id==='sit_to_stand') delete c.start; if(/^(mini_squat|bicep_curl|lb_53|lb_54|lb_27|lb_28|lb_30)$/.test(e.id)) c.start='up';
   if(/^(seated_knee_extension|shoulder_flexion_raise|shoulder_side_raise|lb_66|lb_67|lb_68)$/.test(e.id)) c.start='down';
   if(/^(shoulder_flexion_raise|shoulder_side_raise|lb_66|lb_67|lb_68)$/.test(e.id)) c.req=['hip','sh','el','wr']; });
 </script>
@@ -5652,8 +5656,11 @@ addEventListener('pointerdown',e=>{const b=e.target.closest('#app button:not(.pa
 <script>
 (()=>{
 const q=i=>document.getElementById(i);
+const ALIAS=[[/lateral raise|abduction/,'side raise lateral abduction'],[/front raise|flexion/,'forward front flexion raise'],[/sit to stand/,'sts chair stand up'],[/squat/,'squad squats'],[/heel raise/,'calf raise'],[/knee extension/,'leg straightening kicks'],[/heel slide/,'knee bending slides'],[/bridge/,'hip lift pelvic'],[/curl/,'biceps elbow flexion']];
+const near=(a,b)=>{if(Math.abs(a.length-b.length)>1)return false;let i=0;while(i<a.length&&a[i]===b[i])i++;return a.slice(i+1)===b.slice(i+1)||a.slice(i)===b.slice(i+1)||a.slice(i+1)===b.slice(i)};
+function hit(e,w){const n=e.name.toLowerCase();let s=n+' '+String(e.region||'').replace(/_/g,' ');for(const [k,v] of ALIAS)if(k.test(n))s+=' '+v;s=s.replace(/[^a-z0-9 ]/g,' ');w=w.replace(/[^a-z0-9]/g,'');return s.includes(w)||w.length>3&&s.split(' ').some(x=>near(x,w)||near(x.slice(0,w.length),w))}
 function fill(){const box=q('xl'),all=exList(),words=(S.xq||'').toLowerCase().split(/\s+/).filter(Boolean),added=(S.draft?.items||[]).map(i=>i.exercise_id);
- const hits=all.filter(e=>(!S.xg||e.region===S.xg)&&words.every(w=>e.name.toLowerCase().includes(w)));box.textContent='';
+ const hits=all.filter(e=>(!S.xg||e.region===S.xg)&&words.every(w=>hit(e,w)));box.textContent='';
  for(const e of hits){const b=document.createElement('button'),n=document.createElement('span'),t=document.createElement('small');b.type='button';n.textContent=e.name;
   t.textContent=(added.includes(e.id)?'✓ Added':'+ Add')+(e.mode==='scored'?' · Camera':'')+(Avatar.has(e.id)?'':' · No 3D demo');b.append(n,t);
   b.onclick=()=>{S.xs=box.scrollTop;q('ex').value=e.id;addItem()};box.appendChild(b)}
